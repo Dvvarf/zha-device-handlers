@@ -3,6 +3,9 @@
 from typing import cast
 from unittest import mock
 
+import pytest
+from zha.quirks import DEVICE_REGISTRY
+import zigpy.device
 import zigpy.types as t
 from zigpy.zcl import foundation
 from zigpy.zcl.clusters.hvac import Thermostat
@@ -10,47 +13,45 @@ from zigpy.zcl.foundation import WriteAttributesStatusRecord, ZCLAttributeDef
 
 import zhaquirks
 from zhaquirks.clusters import CustomCluster
-from zhaquirks.danfoss.thermostat import CustomizedStandardCluster
+from zhaquirks.const import (
+    DEVICE_TYPE,
+    ENDPOINTS,
+    INPUT_CLUSTERS,
+    OUTPUT_CLUSTERS,
+    PROFILE_ID,
+)
+from zhaquirks.danfoss.thermostat import (
+    DANFOSS_ALLY_SIGNATURE,
+    POPP,
+    CustomizedStandardCluster,
+)
 
 zhaquirks.setup()
 
 
-def test_popp_signature(assert_signature_matches_quirk):
-    """Test the signature matching the Device Class."""
-    signature = {
-        "node_descriptor": "NodeDescriptor(logical_type=<LogicalType.EndDevice: 2>, complex_descriptor_available=0, user_descriptor_available=0, reserved=0, aps_flags=0, frequency_band=<FrequencyBand.Freq2400MHz: 8>, mac_capability_flags=<MACCapabilityFlags.AllocateAddress: 128>, manufacturer_code=4678, maximum_buffer_size=82, maximum_incoming_transfer_size=82, server_mask=11264, maximum_outgoing_transfer_size=82, descriptor_capability_field=<DescriptorCapability.NONE: 0>, *allocate_address=True, *is_alternate_pan_coordinator=False, *is_coordinator=False, *is_end_device=True, *is_full_function_device=False, *is_mains_powered=False, *is_receiver_on_when_idle=False, *is_router=False, *is_security_capable=False)",
-        # SizePrefixedSimpleDescriptor(endpoint=1, profile=260, device_type=769, device_version=1, input_clusters=[0, 1, 3, 10, 32, 513, 516, 2821], output_clusters=[0, 25])
-        "endpoints": {
-            "1": {
-                "profile_id": 260,
-                "device_type": "0x0301",
-                "in_clusters": [
-                    "0x0000",
-                    "0x0001",
-                    "0x0003",
-                    "0x000a",
-                    "0x0020",
-                    "0x0201",
-                    "0x0204",
-                    "0x0b05",
-                ],
-                "out_clusters": ["0x0000", "0x0019"],
-            }
-        },
-        "manufacturer": "D5X84YU",
-        "model": "eT093WRO",
-        "class": "danfoss.thermostat.DanfossThermostat",
-    }
+@pytest.fixture
+def popp_device(MockAppController, ieee_mock):
+    """Return a quirked Popp eT093WRO with the Danfoss Ally endpoint layout."""
+    device = zigpy.device.Device(MockAppController, ieee_mock, t.NWK(0x1234))
+    device.manufacturer = POPP
+    device.model = "eT093WRO"
 
-    assert_signature_matches_quirk(
-        zhaquirks.danfoss.thermostat.DanfossThermostat, signature
-    )
+    signature = DANFOSS_ALLY_SIGNATURE[ENDPOINTS][1]
+    endpoint = device.add_endpoint(1)
+    endpoint.profile_id = signature[PROFILE_ID]
+    endpoint.device_type = signature[DEVICE_TYPE]
+    for cluster_id in signature[INPUT_CLUSTERS]:
+        endpoint.add_input_cluster(cluster_id)
+    for cluster_id in signature[OUTPUT_CLUSTERS]:
+        endpoint.add_output_cluster(cluster_id)
+
+    return DEVICE_REGISTRY.resolve(device)
 
 
 @mock.patch("zigpy.zcl.Cluster.bind", mock.AsyncMock())
-async def test_danfoss_time_bind(zigpy_device_from_quirk):
+async def test_danfoss_time_bind(popp_device):
     """Test the time being set when binding the Time cluster."""
-    device = zigpy_device_from_quirk(zhaquirks.danfoss.thermostat.DanfossThermostat)
+    device = popp_device
 
     danfoss_time_cluster = device.endpoints[1].time
     danfoss_thermostat_cluster = device.endpoints[1].thermostat
@@ -75,9 +76,9 @@ async def test_danfoss_time_bind(zigpy_device_from_quirk):
         assert 0x0002 in danfoss_time_cluster._attr_cache
 
 
-async def test_danfoss_thermostat_write_attributes(zigpy_device_from_quirk):
+async def test_danfoss_thermostat_write_attributes(popp_device):
     """Test the Thermostat writes behaving correctly, in particular regarding setpoint."""
-    device = zigpy_device_from_quirk(zhaquirks.danfoss.thermostat.DanfossThermostat)
+    device = popp_device
 
     danfoss_thermostat_cluster = device.endpoints[1].thermostat
 
@@ -137,12 +138,12 @@ async def test_danfoss_thermostat_write_attributes(zigpy_device_from_quirk):
             assert setting == 5
 
 
-async def test_customized_standardcluster(zigpy_device_from_quirk):
+async def test_customized_standardcluster(popp_device):
     """Test customized standard cluster class correctly separating zigbee operations.
 
     This is regarding manufacturer specific attributes.
     """
-    device = zigpy_device_from_quirk(zhaquirks.danfoss.thermostat.DanfossThermostat)
+    device = popp_device
 
     danfoss_thermostat_cluster = device.endpoints[1].in_clusters[Thermostat.cluster_id]
 

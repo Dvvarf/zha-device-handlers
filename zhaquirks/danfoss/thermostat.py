@@ -50,16 +50,16 @@ from zigpy.zcl.clusters.homeautomation import Diagnostic
 from zigpy.zcl.clusters.hvac import Thermostat, UserInterface
 from zigpy.zcl.foundation import ZCLAttributeDef, ZCLCommandDef
 
+from zhaquirks.builder import EntityType, QuirkBuilder
 from zhaquirks.clusters import CustomCluster
 from zhaquirks.const import (
     DEVICE_TYPE,
     ENDPOINTS,
     INPUT_CLUSTERS,
-    MODELS_INFO,
     OUTPUT_CLUSTERS,
     PROFILE_ID,
 )
-from zhaquirks.legacy import CustomDevice
+from zhaquirks.legacy import signature_matches
 
 DANFOSS = "Danfoss"
 HIVE = DANFOSS
@@ -490,59 +490,51 @@ class DanfossTimeCluster(CustomizedStandardCluster, Time):
         return result
 
 
-class DanfossThermostat(CustomDevice):
-    """DanfossThermostat custom device."""
-
-    quirk_id = DANFOSS_ALLY_THERMOSTAT
-
-    manufacturer_code = 0x1246
-
-    signature = {
-        # <SimpleDescriptor endpoint=1 profile=260 device_type=769
-        # device_version=0 input_clusters=[0, 1, 3, 10, 32, 513, 516, 1026, 2821]
-        # output_clusters=[0, 25]>
-        MODELS_INFO: [
-            (DANFOSS, "eTRV0100"),
-            (DANFOSS, "eTRV0101"),
-            (DANFOSS, "eTRV0103"),
-            (POPP, "eT093WRO"),
-            (POPP, "eT093WRG"),
-            (HIVE, "TRV001"),
-            (HIVE, "TRV003"),
-        ],
-        ENDPOINTS: {
-            1: {
-                PROFILE_ID: zha.PROFILE_ID,
-                DEVICE_TYPE: zha.DeviceType.THERMOSTAT,
-                INPUT_CLUSTERS: [
-                    Basic.cluster_id,
-                    PowerConfiguration.cluster_id,
-                    Identify.cluster_id,
-                    Time.cluster_id,
-                    PollControl.cluster_id,
-                    Thermostat.cluster_id,
-                    UserInterface.cluster_id,
-                    Diagnostic.cluster_id,
-                ],
-                OUTPUT_CLUSTERS: [Basic.cluster_id, Ota.cluster_id],
-            }
-        },
-    }
-
-    replacement = {
-        ENDPOINTS: {
-            1: {
-                INPUT_CLUSTERS: [
-                    Basic.cluster_id,
-                    PowerConfiguration.cluster_id,
-                    Identify.cluster_id,
-                    PollControl.cluster_id,
-                    DanfossTimeCluster,
-                    DanfossThermostatCluster,
-                    DanfossUserInterfaceCluster,
-                    DanfossDiagnosticCluster,
-                ],
-                OUTPUT_CLUSTERS: [Basic.cluster_id, Ota.cluster_id],
-            }
+DANFOSS_ALLY_SIGNATURE = {
+    ENDPOINTS: {
+        1: {
+            PROFILE_ID: zha.PROFILE_ID,
+            DEVICE_TYPE: zha.DeviceType.THERMOSTAT,
+            INPUT_CLUSTERS: [
+                Basic.cluster_id,
+                PowerConfiguration.cluster_id,
+                Identify.cluster_id,
+                Time.cluster_id,
+                PollControl.cluster_id,
+                Thermostat.cluster_id,
+                UserInterface.cluster_id,
+                Diagnostic.cluster_id,
+            ],
+            OUTPUT_CLUSTERS: [Basic.cluster_id, Ota.cluster_id],
         }
     }
+}
+
+(
+    QuirkBuilder(DANFOSS, "eTRV0100")
+    .applies_to(DANFOSS, "eTRV0101")
+    .applies_to(DANFOSS, "eTRV0103")
+    .applies_to(POPP, "eT093WRO")
+    .applies_to(POPP, "eT093WRG")
+    .applies_to(HIVE, "TRV001")
+    .applies_to(HIVE, "TRV003")
+    # Only apply to the endpoint layout the clusters below are written for
+    .filter(signature_matches(DANFOSS_ALLY_SIGNATURE))
+    .replaces(DanfossTimeCluster)
+    .replaces(DanfossThermostatCluster)
+    .replaces(DanfossUserInterfaceCluster)
+    .replaces(DanfossDiagnosticCluster)
+    .exposes_feature(DANFOSS_ALLY_THERMOSTAT)
+    # The eTRV loses its time on battery change, OTA update or reset, and Danfoss
+    # recommends setting it weekly: allow doing so without reconfiguring the device.
+    # The button calls `DanfossTimeCluster.write_time()`, not a ZCL command.
+    .command_button(
+        command_name=DanfossTimeCluster.write_time.__name__,
+        cluster_id=DanfossTimeCluster.cluster_id,
+        entity_type=EntityType.CONFIG,
+        unique_id_suffix="synchronize_time",
+        translation_key="synchronize_time",
+        fallback_name="Synchronize time",
+    )
+    .add_to_registry()
+)
